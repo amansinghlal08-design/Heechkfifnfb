@@ -1,0 +1,52 @@
+# =============================================================================
+# Render Blueprint — NexChecker v4.0.0
+#
+# In Render: New → Blueprint → pick this repo. Render reads this file and
+# creates the web service. The image build unpacks the v3 base zip and applies
+# the v4 upgrade patch automatically, so the deployed app is the full v4
+# (27 platforms, rate limiting, result cache, CSV export).
+#
+# Notes
+#  - Free plan (512 MB): built with INSTALL_BROWSER=0 because Chromium cannot
+#    run there. Flipkart / Meesho / Myntra work out of the box.
+#  - Starter (2 GB) or better: change INSTALL_BROWSER to "1" to light up the
+#    22 browser-driven platforms.
+#  - The optional Telegram bot worker (docker/Dockerfile.bot inside the
+#    project) needs a paid plan; delete that service if you only want the site.
+#  - Free web services sleep after ~15 minutes idle; the first visit after a
+#    pause takes 30-60 s.
+#  - Render's filesystem is ephemeral: attach a Disk at /app/data to keep
+#    history across deploys.
+# =============================================================================
+services:
+  - type: web
+    name: nexchecker
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    buildArgValues:
+      INSTALL_BROWSER: "0"
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: ALLOW_GUEST_ACCESS
+        value: "true"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: NEX_AUTO_SETUP_BROWSER
+        value: "0"
+      - key: NEX_RATE_LIMIT_PER_MIN
+        value: "40"
+      - key: NEX_RESULT_CACHE_TTL
+        value: "600"
+      - key: NEX_BROWSER_CONCURRENCY
+        value: "3"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_ID
+        sync: false
