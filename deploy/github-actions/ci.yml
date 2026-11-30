@@ -1,0 +1,54 @@
+# CI - NexChecker test suite
+# Runs the full pytest suite (69 tests) on every push to main and on PRs.
+# Template file: copy to .github/workflows/ci.yml in the GitHub web UI.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Test suite (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest
+
+      - name: Smoke-check imports
+        run: |
+          python -c "import fastapi, uvicorn, pydantic; print('stack OK')"
+
+      - name: Run test suite
+        env:
+          ENVIRONMENT: testing
+          ALLOW_GUEST_ACCESS: "true"
+        run: python -m pytest tests/ -q --tb=short
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-log
+          path: .pytest_cache/
+          retention-days: 3

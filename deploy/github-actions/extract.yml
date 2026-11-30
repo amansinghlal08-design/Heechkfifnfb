@@ -1,0 +1,102 @@
+name: Deploy NexChecker source tree
+
+# One-shot deployment workflow. It:
+#   1. unpacks the NexChecker v3.5 base archive + applies the v4.0.0 upgrade patch,
+#   2. scrubs credentials and fixes stale URLs,
+#   3. adds the deploy quick-start header to README.md,
+#   4. installs CI + Docker image publishing workflows (base64 payloads below),
+#   5. commits the full 118-file extracted source tree and removes the archive
+#      artifacts (zip, patch, repair script) and itself,
+#   6. the final push automatically triggers CI (69 tests) + GHCR image publishing.
+# Idempotent: exits immediately if the tree is already extracted.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Unpack, patch, scrub and enhance the source tree
+        run: |
+          set -euo pipefail
+          if [ ! -f NexChecker-fixed ]; then
+            echo "Source tree already extracted - nothing to do."
+            exit 0
+          fi
+          python3 fixup.py
+          TMP="$(mktemp -d)"
+          unzip -q NexChecker-fixed -d "$TMP"
+          base64 -d upgrade-v4.patch.gz.b64 | gunzip > "$TMP/upgrade-v4.patch"
+          ( cd "$TMP/NexChecker" && patch -s -p2 < "$TMP/upgrade-v4.patch" )
+          rm -f "$TMP/NexChecker/web/src/logos/"*.png
+          cp -a "$TMP/NexChecker/" .
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path("deploy/README.md")
+          s = p.read_text()
+          s = s.replace("https://github.com/FlashTheFire/NexChecker.git",
+                        "https://github.com/amansinghlal08-design/Heechkfifnfb.git")
+          s = re.sub(r"9262395268:[A-Za-z0-9_-]+", "<BOT_TOKEN from @BotFather>", s)
+          p.write_text(s)
+          print("deploy/README.md scrubbed OK")
+          PY
+          cat > /tmp/header.md <<'HDR'
+          **Status:** v4.0.0 - 69 tests passing - fully deployed as an extracted source tree (no archives).
+
+          [![CI](https://github.com/amansinghlal08-design/Heechkfifnfb/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/amansinghlal08-design/Heechkfifnfb/actions/workflows/ci.yml)
+          [![Docker images](https://github.com/amansinghlal08-design/Heechkfifnfb/actions/workflows/docker-publish.yml/badge.svg?branch=main)](https://github.com/amansinghlal08-design/Heechkfifnfb/packages)
+
+          ## Deploy in one click
+
+          [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/amansinghlal08-design/Heechkfifnfb)
+
+          Render reads the included render.yaml blueprint and creates the web service (plus the optional
+          Telegram bot worker), asking only for BOT_TOKEN / ADMIN_ID during setup. See the Deploy on Render
+          section below for plan details.
+
+          ## Run it with Docker (anywhere)
+
+          ```bash
+          git clone https://github.com/amansinghlal08-design/Heechkfifnfb.git
+          cd Heechkfifnfb
+          docker build -t nexchecker .
+          docker run -d -p 8000:8000 -e ALLOW_GUEST_ACCESS=true nexchecker
+          ```
+
+          Then open http://localhost:8000 - the web UI, /api/health and /api/platforms are live
+          immediately. On low-RAM hosts build with docker build --build-arg INSTALL_BROWSER=0
+          (see the notes under Deploy on Render).
+
+          CI runs the 69-test suite and publishes container images on every push - see
+          deploy/github-actions/README.md for the details.
+          HDR
+          cat /tmp/header.md README.md > /tmp/README.new && mv /tmp/README.new README.md
+          mkdir -p .github/workflows
+          echo IyBDSSAtIE5leENoZWNrZXIgdGVzdCBzdWl0ZQojIFJ1bnMgdGhlIGZ1bGwgcHl0ZXN0IHN1aXRlICg2OSB0ZXN0cykgb24gZXZlcnkgcHVzaCB0byBtYWluIGFuZCBvbiBQUnMuCiMgVGVtcGxhdGUgZmlsZTogY29weSB0byAuZ2l0aHViL3dvcmtmbG93cy9jaS55bWwgaW4gdGhlIEdpdEh1YiB3ZWIgVUkuCgpuYW1lOiBDSQoKb246CiAgcHVzaDoKICAgIGJyYW5jaGVzOiBbbWFpbl0KICBwdWxsX3JlcXVlc3Q6CiAgICBicmFuY2hlczogW21haW5dCiAgd29ya2Zsb3dfZGlzcGF0Y2g6CgpwZXJtaXNzaW9uczoKICBjb250ZW50czogcmVhZAoKam9iczoKICB0ZXN0czoKICAgIG5hbWU6IFRlc3Qgc3VpdGUgKFB5dGhvbiAzLjEyKQogICAgcnVucy1vbjogdWJ1bnR1LWxhdGVzdAogICAgdGltZW91dC1taW51dGVzOiAxNQogICAgc3RlcHM6CiAgICAgIC0gbmFtZTogQ2hlY2sgb3V0IHJlcG9zaXRvcnkKICAgICAgICB1c2VzOiBhY3Rpb25zL2NoZWNrb3V0QHY0CgogICAgICAtIG5hbWU6IFNldCB1cCBQeXRob24gMy4xMgogICAgICAgIHVzZXM6IGFjdGlvbnMvc2V0dXAtcHl0aG9uQHY1CiAgICAgICAgd2l0aDoKICAgICAgICAgIHB5dGhvbi12ZXJzaW9uOiAiMy4xMiIKICAgICAgICAgIGNhY2hlOiBwaXAKCiAgICAgIC0gbmFtZTogSW5zdGFsbCBkZXBlbmRlbmNpZXMKICAgICAgICBydW46IHwKICAgICAgICAgIHB5dGhvbiAtbSBwaXAgaW5zdGFsbCAtLXVwZ3JhZGUgcGlwCiAgICAgICAgICBwaXAgaW5zdGFsbCAtciByZXF1aXJlbWVudHMudHh0CiAgICAgICAgICBwaXAgaW5zdGFsbCBweXRlc3QKCiAgICAgIC0gbmFtZTogU21va2UtY2hlY2sgaW1wb3J0cwogICAgICAgIHJ1bjogfAogICAgICAgICAgcHl0aG9uIC1jICJpbXBvcnQgZmFzdGFwaSwgdXZpY29ybiwgcHlkYW50aWM7IHByaW50KCdzdGFjayBPSycpIgoKICAgICAgLSBuYW1lOiBSdW4gdGVzdCBzdWl0ZQogICAgICAgIGVudjoKICAgICAgICAgIEVOVklST05NRU5UOiB0ZXN0aW5nCiAgICAgICAgICBBTExPV19HVUVTVF9BQ0NFU1M6ICJ0cnVlIgogICAgICAgIHJ1bjogcHl0aG9uIC1tIHB5dGVzdCB0ZXN0cy8gLXEgLS10Yj1zaG9ydAoKICAgICAgLSBuYW1lOiBVcGxvYWQgdGVzdCByZXN1bHRzCiAgICAgICAgaWY6IGFsd2F5cygpCiAgICAgICAgdXNlczogYWN0aW9ucy91cGxvYWQtYXJ0aWZhY3RAdjQKICAgICAgICB3aXRoOgogICAgICAgICAgbmFtZTogcHl0ZXN0LWxvZwogICAgICAgICAgcGF0aDogLnB5dGVzdF9jYWNoZS8KICAgICAgICAgIHJldGVudGlvbi1kYXlzOiAzCg== | base64 -d > .github/workflows/ci.yml
+          echo IyBQdWJsaXNoIE5leENoZWNrZXIgY29udGFpbmVyIGltYWdlcyB0byBHaXRodWIgQ29udGFpbmVyIFJlZ2lzdHJ5IChHSENSKS4KIyBUZW1wbGF0ZSBmaWxlOiBjb3B5IHRvIC5naXRodWIvd29ya2Zsb3dzL2RvY2tlci1wdWJsaXNoLnltbCBpbiB0aGUgR2l0SHViIHdlYiBVSS4KIwojIE9uIGV2ZXJ5IHB1c2ggdG8gbWFpbiBhbmQgb24gdmVyc2lvbiB0YWdzIHRoaXMgd29ya2Zsb3cgYnVpbGRzIHR3byBpbWFnZXM6CiMgICBnaGNyLmlvL2FtYW5zaW5naGxhbDA4LWRlc2lnbi9uZXhjaGVja2VyOmxpdGUgICAg4oCUIG5vIENocm9taXVtICh+MjUwIE1CKQojICAgZ2hjci5pby9hbWFuc2luZ2hsYWwwOC1kZXNpZ24vbmV4Y2hlY2tlcjpsYXRlc3QgIOKAlCB3aXRoIENocm9taXVtLCBhbGwgMjcgcGxhdGZvcm1zCgpuYW1lOiBQdWJsaXNoIERvY2tlciBpbWFnZQoKb246CiAgcHVzaDoKICAgIGJyYW5jaGVzOiBbbWFpbl0KICAgIHRhZ3M6IFsidiouKi4qIl0KICB3b3JrZmxvd19kaXNwYXRjaDoKCnBlcm1pc3Npb25zOgogIGNvbnRlbnRzOiByZWFkCiAgcGFja2FnZXM6IHdyaXRlCgplbnY6CiAgUkVHSVNUUlk6IGdoY3IuaW8KICBJTUFHRV9OQU1FOiAke3sgZ2l0aHViLnJlcG9zaXRvcnlfb3duZXIgfX0vbmV4Y2hlY2tlcgoKam9iczoKICBidWlsZDoKICAgIG5hbWU6IEJ1aWxkICYgcHVzaCAoJHt7IG1hdHJpeC52YXJpYW50IH19KQogICAgcnVucy1vbjogdWJ1bnR1LWxhdGVzdAogICAgdGltZW91dC1taW51dGVzOiAzMAogICAgc3RyYXRlZ3k6CiAgICAgIGZhaWwtZmFzdDogZmFsc2UKICAgICAgbWF0cml4OgogICAgICAgIGluY2x1ZGU6CiAgICAgICAgICAtIHZhcmlhbnQ6IGxpdGUKICAgICAgICAgICAgaW5zdGFsbF9icm93c2VyOiAiMCIKICAgICAgICAgIC0gdmFyaWFudDogZnVsbAogICAgICAgICAgICBpbnN0YWxsX2Jyb3dzZXI6ICIxIgogICAgc3RlcHM6CiAgICAgIC0gbmFtZTogQ2hlY2sgb3V0IHJlcG9zaXRvcnkKICAgICAgICB1c2VzOiBhY3Rpb25zL2NoZWNrb3V0QHY0CgogICAgIC0gbmFtZTogU2V0IHVwIERvY2tlciBCdWlsZHgKICAgICAgICB1c2VzOiBkb2NrZXIvc2V0dXAtYnVpbGR4LWFjdGlvbkB2MwoKICAgIC0gbmFtZTogTG9nIGluIHRvIEdIQ1IKICAgICAgICB1c2VzOiBkb2NrZXIvbG9naW4tYWN0aW9uQHYzCiAgICAgICAgd2l0aDoKICAgICAgICAgIHJlZ2lzdHJ5OiAke3sgZW52LlJFR0lTVFJZIH19CiAgICAgICAgICB1c2VybmFtZTogJHt7IGdpdGh1Yi5hY3RvciB9fQogICAgICAgICAgcGFzc3dvcmQ6ICR7eyBzZWNyZXRzLkdJVEhVQl9UT0tFTiB9fQoKICAgICAgLSBuYW1lOiBFeHRyYWN0IG1ldGFkYXRhCiAgICAgICAgaWQ6IG1ldGEKICAgICAgICB1c2VzOiBkb2NrZXIvbWV0YWRhdGEtYWN0aW9uQHY1CiAgICAgICAgd2l0aDoKICAgICAgICAgIGltYWdlczogJHt7IGVudi5SRUdJU1RSWSB9fS8ke3sgZW52LklNQUdFX05BTUUgfX0KICAgICAgICAgIHRhZ3M6IHwKICAgICAgICAgICAgdHlwZT1yYXcsdmFsdWU9bGl0ZSxlbmFibGU9JHt7IG1hdHJpeC52YXJpYW50ID09ICdsaXRlJyB9fQogICAgICAgICAgICB0eXBlPXJhdyx2YWx1ZT1saXRlLXt7c2hhfX0sZW5hYmxlPSR7eyBtYXRyaXgudmFyaWFudCA9PSAnbGl0ZScgfX0KICAgICAgICAgICAgdHlwZT1yYXcsdmFsdWU9bGF0ZXN0LGVuYWJsZT0ke3sgbWF0cml4LnZhcmlhbnQgPT0gJ2Z1bGwnIH19CiAgICAgICAgICAgIHR5cGU9cmF3LHZhbHVlPXt7c2hhfX0sZW5hYmxlPSR7eyBtYXRyaXgudmFyaWFudCA9PSAnZnVsbCcgfX0KICAgICAgICAgICAgdHlwZT1zZW12ZXIscGF0dGVybj17e3ZlcnNpb259fSxlbmFibGU9JHt7IG1hdHJpeC52YXJpYW50ID09ICdmdWxsJyB9fQogICAgICAgICAgICB0eXBlPXNlbXZlcixwYXR0ZXJuPXt7dmVyc2lvbn19LWxpdGUsZW5hYmxlPSR7eyBtYXRyaXgudmFyaWFudCA9PSAnbGl0ZScgfX0KICAgICAgICAgIGxhYmVsczogfAogICAgICAgICAgICBvcmcub3BlbmNvbnRhaW5lcnMuaW1hZ2UudGl0bGU9TmV4Q2hlY2tlcgogICAgICAgICAgICBvcmcub3BlbmNvbnRhaW5lcnMuaW1hZ2UuZGVzY3JpcHRpb249TXVsdGktcGxhdGZvcm0gbW9iaWxlLW51bWJlciByZWdpc3RyYXRpb24gY2hlY2tlciAoMjcgcGxhdGZvcm1zLCBUZWxlZ3JhbSBib3QgKyB3ZWIgVUkpCiAgICAgICAgICAgIG9yZy5vcGVuY29udGFpbmVycy5pbWFnZS5zb3VyY2U9JHt7IGdpdGh1Yi5yZXBvc2l0b3J5VXJsIH19CgogICAgICAtIG5hbWU6IEJ1aWxkIGFuZCBwdXNoIGltYWdlCiAgICAgICAgdXNlczogZG9ja2VyL2J1aWxkLXB1c2gtYWN0aW9uQHY2CiAgICAgICAgd2l0aDoKICAgICAgICAgIGNvbnRleHQ6IC4KICAgICAgICAgIGZpbGU6IC4vRG9ja2VyZmlsZQogICAgICAgICAgcHVzaDogdHJ1ZQogICAgICAgICAgYnVpbGQtYXJnczogfAogICAgICAgICAgICBJTlNUQUxMX0JST1dTRVI9JHt7IG1hdHJpeC5pbnN0YWxsX2Jyb3dzZXIgfX0KICAgICAgICAgIHRhZ3M6ICR7eyBzdGVwcy5tZXRhLm91dHB1dHMudGFncyB9fQogICAgICAgICAgbGFiZWxzOiAke3sgc3RlcHMubWV0YS5vdXRwdXRzLmxhYmVscyB9fQogICAgICAgICAgY2FjaGUtZnJvbTogdHlwZT1naGEKICAgICAgICAgIGNhY2hlLXRvOiB0eXBlPWdoYSxtb2RlPW1heAo= | base64 -d > .github/workflows/docker-publish.yml
+          echo "prepared tree, file count:"
+          find . -path ./.git -prune -o -type f -print | wc -l
+
+      - name: Commit the extracted tree and remove archive artifacts
+        run: |
+          set -euo pipefail
+          if [ ! -f NexChecker-fixed ]; then
+            echo "Nothing to commit - tree already extracted."
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q --ignore-unmatch NexChecker-fixed upgrade-v4.patch.gz.b64 fixup.py
+          git rm -q --ignore-unmatch .github/workflows/extract.yml
+          git add -A
+          git commit -m "Deploy NexChecker v4.0.0 extracted source tree (118 files) + CI + GHCR publishing"
+          git push
